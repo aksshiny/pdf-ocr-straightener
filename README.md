@@ -1,13 +1,14 @@
 # PDF Straightener & OCR Studio (Streamlit)
 
-A lightweight Streamlit web app built for fixing **duplex-scanned PDFs** where alternate pages are upside-down (180° inverted) and/or scanned as **2-up folded booklets** (such as university exam question papers), then running **Tesseract OCR** to export a searchable PDF and plain text.
+A lightweight Streamlit web app built for fixing **duplex-scanned PDFs** where alternate pages are upside-down (180° inverted), crooked/tilted, or scanned as off-center **2-up folded booklets** (such as university exam question papers), then running **Tesseract OCR** to export a clean **A4 searchable PDF** and plain text.
 
 ## Features
 
-- **Straightens inverted pages**: Supports deterministic duplex rules (*Flip Every Even Page 180°* or *Flip Every Odd Page 180°*) as well as automatic orientation detection via Tesseract OSD + readability scoring.
-- **2-up booklet splitting & smart reordering**: Splits landscape spreads vertically into individual portrait pages, drops blank back-cover pages, and automatically orders 4-page booklets into reading order (`Page 1 → Page 2 → Page 3 → Page 4`)—even when different booklets inside the same PDF were scanned outer-spread-first (`[4 | 1], [2 | 3]`) vs. inner-spread-first (`[2 | 3], [4 | 1]`).
+- **Auto-orientation & fine deskew**: Detects 0° / 90° / 180° / 270° rotation per page via Tesseract OSD + readability scoring (plus deterministic duplex modes), and automatically straightens small scanner tilt angles (±6°).
+- **Adaptive 2-up booklet splitting & smart reordering**: Automatically locates the true vertical crease/gutter (35%–65% of page width) with a small safety overlap so off-center scans never slice through text, drops blank back covers, and orders 4-page booklets into reading order (`Page 1 → Page 2 → Page 3 → Page 4`).
+- **Uniform A4 readable-area framing**: Centers all readable content inside standard A4 margins (595 × 842 pt at the chosen DPI) so nothing runs off the edge when viewing or printing.
 - **Visual review & manual overrides**: Preview every page in a grid, rotate individual pages by 90° or 180°, swap page order, or exclude pages before exporting.
-- **Searchable PDF + Text export**: Embeds an invisible selectable OCR text layer into the straightened PDF and provides a downloadable `.txt` transcript.
+- **Searchable PDF + Text export**: Embeds a selectable OCR text layer into the A4 PDF and provides a downloadable `.txt` transcript.
 
 ## Deploy to Streamlit Community Cloud (via GitHub)
 
@@ -37,16 +38,4 @@ A lightweight Streamlit web app built for fixing **duplex-scanned PDFs** where a
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
-```
-
-## Project Structure
-
-```text
-.
-├── app.py               # Streamlit UI (upload, preview, manual controls, downloads)
-├── pdf_processor.py     # Rendering, straightening, booklet splitting/reordering & OCR
-├── requirements.txt     # Python dependencies
-├── packages.txt         # System apt packages for Streamlit Community Cloud
-├── .gitignore
-└── README.md
 ```

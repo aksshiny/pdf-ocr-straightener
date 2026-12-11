@@ -1,4 +1,4 @@
-"""Streamlit app for straightening duplex-scanned PDFs, reordering booklets, and running OCR."""
+"""Streamlit app for straightening duplex-scanned PDFs, deskewing, reordering booklets, and running OCR."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import streamlit as st
 from pdf_processor import (
     ProcessedPage,
     build_searchable_pdf_and_text,
+    deskew_image,
+    frame_to_standard_page,
     process_pdf,
     rotate_cw,
 )
@@ -22,7 +24,7 @@ st.set_page_config(
 
 st.title("📄 PDF Straightener & OCR Studio")
 st.caption(
-    "Fix upside-down duplex scans, split & reorder folded 2-up exam booklets, "
+    "Fix upside-down & tilted duplex scans, split off-center 2-up booklets cleanly into A4 margins, "
     "and export a searchable OCR PDF + plain text."
 )
 
@@ -31,36 +33,51 @@ with st.sidebar:
     st.header("Processing Settings")
 
     rotation_label = st.selectbox(
-        "Page Straightening Mode",
+        "Page Orientation Detection",
         options=[
+            "Auto-detect Orientation (OCR — Recommended)",
             "Flip Every Even Page 180° (Duplex Scan)",
-            "Auto-detect Orientation (OCR)",
             "Flip Every Odd Page 180°",
             "No Auto-Rotation (Manual Only)",
         ],
         index=0,
-        help="Most short-edge duplex scanners invert every second page (2, 4, 6...).",
+        help="Auto-detect checks each page individually so mixed upright/inverted scans are all straightened.",
     )
     rotation_map = {
+        "Auto-detect Orientation (OCR — Recommended)": "auto",
         "Flip Every Even Page 180° (Duplex Scan)": "even_180",
-        "Auto-detect Orientation (OCR)": "auto",
         "Flip Every Odd Page 180°": "odd_180",
         "No Auto-Rotation (Manual Only)": "none",
     }
     rotation_mode = rotation_map[rotation_label]
 
+    auto_deskew = st.checkbox(
+        "Auto-deskew crooked/tilted scans (±6°)",
+        value=True,
+        help="Straightens small scanner tilt angles so lines of text sit horizontally.",
+    )
+
+    fit_to_a4 = st.checkbox(
+        "Fit content inside uniform A4 margins",
+        value=True,
+        help="Centers all readable text onto a standard A4 page with clean white margins so nothing is cut off.",
+    )
+
     st.divider()
     booklet_mode = st.checkbox(
         "Split 2-up booklet spreads into single pages",
         value=True,
-        help=(
-            "Enable for folded landscape sheets (e.g., 4-page exam papers scanned "
-            "2 pages per side) to split and place them in reading order."
-        ),
+        help="Enable for folded landscape sheets (e.g., 4-page exam papers scanned 2 pages per side).",
     )
 
     booklet_order = "auto"
+    adaptive_gutter = True
     if booklet_mode:
+        adaptive_gutter = st.checkbox(
+            "Smart adaptive fold/gutter detection",
+            value=True,
+            help="Automatically finds the true center crease (35%–65%) so off-center scans never slice through text.",
+        )
         order_label = st.selectbox(
             "Booklet Page Order",
             options=[
@@ -70,10 +87,7 @@ with st.sidebar:
                 "Simple Left → Right Split",
             ],
             index=0,
-            help=(
-                "Auto-detect works even when some booklets were scanned cover-first "
-                "and others inner-spread-first in the same PDF."
-            ),
+            help="Auto-detect works even when some booklets were scanned cover-first and others inner-spread-first.",
         )
         order_map = {
             "Auto-detect Outer/Inner Spreads (Recommended)": "auto",
@@ -102,6 +116,8 @@ if "pages" not in st.session_state:
     st.session_state.pages: List[ProcessedPage] = []
 if "source_name" not in st.session_state:
     st.session_state.source_name = ""
+if "last_dpi" not in st.session_state:
+    st.session_state.last_dpi = 200
 if "ocr_pdf_bytes" not in st.session_state:
     st.session_state.ocr_pdf_bytes = None
 if "ocr_text" not in st.session_state:
@@ -133,6 +149,9 @@ if uploaded_file is not None:
             rotation_mode=rotation_mode,
             booklet_mode=booklet_mode,
             booklet_order=booklet_order,
+            adaptive_gutter=adaptive_gutter,
+            auto_deskew=auto_deskew,
+            fit_to_a4=fit_to_a4,
             drop_blank_pages=drop_blank,
             dpi=dpi,
             ocr_lang=ocr_lang.strip() or "eng",
@@ -140,6 +159,7 @@ if uploaded_file is not None:
         )
         progress_bar.empty()
         st.session_state.pages = pages
+        st.session_state.last_dpi = dpi
         st.session_state.source_name = os.path.splitext(uploaded_file.name)[0]
         st.success(f"Organized **{len(pages)}** pages. Review below, tweak if needed, then run OCR.")
 
@@ -160,7 +180,6 @@ if pages:
             disabled=(included_count == 0),
         )
 
-    # Render page cards in a 3-column grid
     cols_per_row = 3
     for row_start in range(0, len(pages), cols_per_row):
         cols = st.columns(cols_per_row)
@@ -171,12 +190,23 @@ if pages:
             page = pages[idx]
             with cols[offset]:
                 with st.container(border=True):
-                    st.markdown(f"**Page {idx + 1}** — {page.label}")
+                    meta_bits = []
+                    if page.applied_rotation:
+                        meta_bits.append(f"rot {page.applied_rotation}°")
+                    if page.deskew_angle:
+                        meta_bits.append(f"deskew {page.deskew_angle:+.1f}°")
+                    if page.gutter_pct is not None:
+                        meta_bits.append(f"split {page.gutter_pct:.0f}%")
+                    meta_str = f"  \n_{', '.join(meta_bits)}_" if meta_bits else ""
+                    st.markdown(f"**Page {idx + 1}** — {page.label}{meta_str}")
                     st.image(page.image, use_container_width=True)
 
                     c1, c2, c3, c4 = st.columns(4)
                     if c1.button("↻ 90°", key=f"rot90_{page.page_id}", help="Rotate 90° clockwise"):
-                        page.image = rotate_cw(page.image, 90)
+                        rotated = rotate_cw(page.image, 90)
+                        if fit_to_a4:
+                            rotated = frame_to_standard_page(rotated, dpi=st.session_state.last_dpi, portrait_a4=booklet_mode)
+                        page.image = rotated
                         page.applied_rotation = (page.applied_rotation + 90) % 360
                         st.session_state.ocr_pdf_bytes = None
                         st.rerun()
@@ -213,12 +243,13 @@ if pages:
         pdf_out, text_out = build_searchable_pdf_and_text(
             pages=pages,
             ocr_lang=ocr_lang.strip() or "eng",
+            dpi=st.session_state.last_dpi,
             progress_cb=on_ocr_progress,
         )
         ocr_bar.empty()
         st.session_state.ocr_pdf_bytes = pdf_out
         st.session_state.ocr_text = text_out
-        st.success("OCR finished! Download your searchable PDF and extracted text below.")
+        st.success("OCR finished! Download your searchable A4 PDF and extracted text below.")
 
     if st.session_state.ocr_pdf_bytes:
         st.divider()
@@ -227,7 +258,7 @@ if pages:
         dl1, dl2 = st.columns(2)
         with dl1:
             st.download_button(
-                label="📥 Download Searchable Straightened PDF",
+                label="📥 Download Searchable Straightened PDF (A4)",
                 data=st.session_state.ocr_pdf_bytes,
                 file_name=f"{base}_straightened_ocr.pdf",
                 mime="application/pdf",
